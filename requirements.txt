@@ -1,0 +1,34 @@
+﻿# CrossSafe — Requirements
+# Python 3.11 requis
+
+# === Deep Learning (GPU NVIDIA avec CUDA 12.6) ===
+# Si ton ami a un GPU NVIDIA :
+--extra-index-url https://download.pytorch.org/whl/cu126
+torch==2.14.1+cu126
+torchvision==0.29.1+cu126
+
+# Si ton ami N'A PAS de GPU (CPU seulement), remplacer les 3 lignes ci-dessus par :
+# torch==2.14.1
+# torchvision==0.29.1
+
+# === Detection & Tracking ===
+ultralytics==8.4.220
+lap==0.5.14
+opencv-python==5.1.0.95
+
+# === Interface Web ===
+streamlit==1.67.0
+streamlit-drawable-canvas==0.13.0
+plotly==7.2.0
+
+# === Data & Config ===
+pandas==3.1.1
+PyYAML==6.0.4
+python-dotenv==1.2.4
+
+# === Video Export ===
+imageio==2.38.2
+imageio-ffmpeg==0.8.2
+
+# === Tests ===
+pytest==9.2.0

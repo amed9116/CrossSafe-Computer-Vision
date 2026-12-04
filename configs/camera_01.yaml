@@ -1,0 +1,30 @@
+camera:
+  id: camera_01
+  description: Fixed camera facing crosswalk
+  crosswalk_roi:
+  - - 0.3682
+    - 0.5389
+  - - 0.4656
+    - 0.325
+  - - 0.7198
+    - 0.4269
+  - - 0.6568
+    - 0.6759
+  approach_zone:
+  - - 0.2313
+    - 0.9769
+  - - 0.5896
+    - 0.0
+  - - 0.8313
+    - 0.0148
+  - - 0.5911
+    - 0.9769
+  stop_line:
+  - - 0.3714
+    - 0.5463
+  - - 0.6682
+    - 0.6639
+calibration:
+  confidence: none
+  pixels_per_meter: null
+  notes: TTC disabled when pixels_per_meter is null.

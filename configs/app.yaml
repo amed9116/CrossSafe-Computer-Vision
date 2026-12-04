@@ -1,0 +1,22 @@
+app:
+  name: "CrossSafe"
+  version: "0.1.0"
+  log_level: "INFO"
+
+runtime:
+  # "auto" selects cuda if torch.cuda.is_available() else cpu
+  device: "auto"
+  cpu_fallback: true
+
+paths:
+  models_dir: "models"
+  data_dir: "data"
+  outputs_dir: "outputs"
+  annotated_dir: "outputs/annotated"
+  events_dir: "outputs/events"
+  reports_dir: "outputs/reports"
+  database_path: "outputs/crosssafe.db"
+
+alpr:
+  # Optional extension, disabled by default
+  enabled: false

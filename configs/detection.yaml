@@ -1,0 +1,34 @@
+detection:
+  # RTX 3050 Ti (4 Go VRAM): yolov8n recommended with batch_size=1
+  model: "yolov8n.pt"
+  imgsz: 640
+  batch_size: 1
+  conf_threshold: 0.35
+  iou_threshold: 0.45
+  # COCO class names to keep
+  classes:
+    - "person"
+    - "car"
+    - "truck"
+    - "bus"
+    - "motorcycle"
+
+tracking:
+  tracker_type: "bytetrack.yaml"
+  track_thresh: 0.35
+  match_thresh: 0.80
+  track_buffer: 30
+
+risk_engine:
+  window_frames: 15
+  distance_thresholds_px:
+    high: 80.0
+    medium: 160.0
+  fast_vehicle_speed_px_per_frame: 8.0
+  weights:
+    co_presence: 0.15
+    distance: 0.25
+    approaching: 0.20
+    vehicle_speed: 0.15
+    stop_line_violation: 0.15
+    interaction_duration: 0.10
