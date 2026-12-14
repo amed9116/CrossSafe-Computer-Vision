@@ -95,12 +95,12 @@ def render_roi_editor(video_source: Path | str, config_path: Path) -> None:
     import streamlit as st
     from streamlit_drawable_canvas import st_canvas
 
-    col_title, col_back = st.columns([4, 1])
+    col_title, col_back = st.columns([4.5, 1])
     with col_title:
-        st.subheader("🎯 Éditeur ROI & Calibration TTC")
+        st.markdown("### :material/center_focus_strong: Éditeur ROI & Calibration TTC")
         st.caption(f"Profil caméra : `{config_path.name}`")
     with col_back:
-        if st.button("⬅️ Retour", width="stretch"):
+        if st.button("Retour", icon=":material/arrow_back:", width="stretch"):
             st.session_state["show_roi_editor"] = False
             st.rerun()
 
@@ -130,56 +130,60 @@ def render_roi_editor(video_source: Path | str, config_path: Path) -> None:
     # Status cards
     col_s1, col_s2, col_s3, col_s4 = st.columns(4)
     col_s1.metric(
-        "🔴 Passage piéton",
-        f"✅ {len(geom.crosswalk_roi)} pts" if geom.crosswalk_roi else "❌ Non défini",
+        "Passage piéton",
+        f"{len(geom.crosswalk_roi)} pts" if geom.crosswalk_roi else "Non défini",
     )
     col_s2.metric(
-        "🟠 Zone d'approche",
-        f"✅ {len(geom.approach_zone)} pts" if geom.approach_zone else "❌ Non défini",
+        "Zone d'approche",
+        f"{len(geom.approach_zone)} pts" if geom.approach_zone else "Non défini",
     )
     col_s3.metric(
-        "🟣 Ligne d'arrêt",
-        f"✅ {len(geom.stop_line)} pts" if geom.stop_line else "❌ Non défini",
+        "Ligne d'arrêt",
+        f"{len(geom.stop_line)} pts" if geom.stop_line else "Non défini",
     )
     col_s4.metric(
-        "📏 Calibration TTC",
-        f"✅ {cal.pixels_per_meter:.1f} px/m"
+        "Calibration TTC",
+        f"{cal.pixels_per_meter:.1f} px/m"
         if is_ttc_enabled(cal) and cal.pixels_per_meter is not None
-        else "⚠️ Non calibrée",
+        else "Désactivée",
     )
 
     stages = {
-        "crosswalk_roi": "🔴 Passage piéton",
-        "approach_zone": "🟠 Zone d'approche",
-        "stop_line": "🟣 Ligne d'arrêt (2 pts)",
-        "calibration": "📏 Calibration TTC (2 pts)",
+        "crosswalk_roi": "Passage piéton",
+        "approach_zone": "Zone d'approche",
+        "stop_line": "Ligne d'arrêt (2 pts)",
+        "calibration": "Calibration TTC (2 pts)",
     }
 
-    stage_key = st.radio(
+    stage_key = st.segmented_control(
         "Étape à configurer :",
         options=list(stages.keys()),
         format_func=lambda k: stages[k],
-        horizontal=True,
+        default="crosswalk_roi",
     )
+    if stage_key is None:
+        stage_key = "crosswalk_roi"
 
     is_two_point = stage_key in ("stop_line", "calibration")
     min_points = 2 if is_two_point else 3
     color_hex = {
-        "crosswalk_roi": "#FF0000",
-        "approach_zone": "#FF8C00",
-        "stop_line": "#FF00FF",
-        "calibration": "#00E5FF",
+        "crosswalk_roi": "#EF4444",
+        "approach_zone": "#F59E0B",
+        "stop_line": "#D946EF",
+        "calibration": "#38BDF8",
     }[stage_key]
 
     if stage_key == "calibration":
         st.info(
             "Placez **2 points** sur une distance connue (ex. largeur du passage piéton = 3.5 m), "
-            "indiquez la distance réelle en mètres, puis sauvegardez pour activer le **TTC**."
+            "indiquez la distance réelle en mètres, puis sauvegardez pour activer le **TTC**.",
+            icon=":material/straighten:",
         )
     else:
         st.info(
             f"Cliquez sur l'image pour placer les sommets (**minimum {min_points} points**). "
-            "Utilisez l'icône 🗑️ en haut du cadre pour effacer et recommencer."
+            "Utilisez l'icône corbeille en haut du cadre pour effacer et recommencer.",
+            icon=":material/draw:",
         )
 
     col_canvas, col_preview = st.columns([3, 2])
@@ -200,14 +204,14 @@ def render_roi_editor(video_source: Path | str, config_path: Path) -> None:
     drawn_points = _extract_all_points(canvas_result)
 
     with col_preview:
-        st.markdown("**Aperçu en direct**")
+        st.markdown("**:material/visibility: Aperçu en direct**")
         if drawn_points:
             preview = frame_rgb.copy()
             color_rgb = {
-                "crosswalk_roi": (255, 0, 0),
-                "approach_zone": (255, 140, 0),
-                "stop_line": (255, 0, 255),
-                "calibration": (0, 229, 255),
+                "crosswalk_roi": (239, 68, 68),
+                "approach_zone": (245, 158, 11),
+                "stop_line": (217, 70, 239),
+                "calibration": (56, 189, 248),
             }[stage_key]
             for i, pt in enumerate(drawn_points):
                 cv2.circle(preview, pt, 6, color_rgb, -1)
@@ -222,7 +226,7 @@ def render_roi_editor(video_source: Path | str, config_path: Path) -> None:
                 )
             if len(drawn_points) >= 3 and not is_two_point:
                 pts_arr = np.array(drawn_points, dtype=np.int32)
-                cv2.polylines(preview, [pts_arr], True, (0, 255, 0), 2)
+                cv2.polylines(preview, [pts_arr], True, (52, 211, 153), 2)
             elif len(drawn_points) >= 2 and is_two_point:
                 cv2.line(preview, drawn_points[0], drawn_points[1], color_rgb, 3)
 
@@ -241,7 +245,8 @@ def render_roi_editor(video_source: Path | str, config_path: Path) -> None:
             )
             can_save = len(drawn_points) >= 2
             if st.button(
-                "💾 Sauvegarder la calibration (TTC)",
+                "Sauvegarder la calibration (TTC)",
+                icon=":material/save:",
                 disabled=not can_save,
                 width="stretch",
                 type="primary",
@@ -256,13 +261,14 @@ def render_roi_editor(video_source: Path | str, config_path: Path) -> None:
                     geom.save_yaml(config_path)
                 new_cal.save_yaml(config_path)
                 st.success(
-                    f"✅ Calibration sauvegardée : **{new_cal.pixels_per_meter:.1f} px/m** (TTC activé !)"
+                    f"Calibration sauvegardée : **{new_cal.pixels_per_meter:.1f} px/m** (TTC activé)"
                 )
                 st.rerun()
         else:
             can_save = len(drawn_points) >= min_points
             if st.button(
-                f"💾 Sauvegarder ({len(drawn_points)}/{min_points} pts)",
+                f"Sauvegarder ({len(drawn_points)}/{min_points} pts)",
+                icon=":material/save:",
                 disabled=not can_save,
                 width="stretch",
                 type="primary",
@@ -277,10 +283,14 @@ def render_roi_editor(video_source: Path | str, config_path: Path) -> None:
                 if not config_path.exists():
                     cal.save_yaml(config_path)
 
-                st.success(f"✅ Zone sauvegardée ({len(norm_pts)} points) !")
+                st.success(f"Zone sauvegardée ({len(norm_pts)} points)")
                 st.rerun()
 
     st.divider()
-    if st.button("✅ Terminer et revenir au tableau de bord", width="stretch"):
+    if st.button(
+        "Terminer et revenir au tableau de bord",
+        icon=":material/check_circle:",
+        width="stretch",
+    ):
         st.session_state["show_roi_editor"] = False
         st.rerun()

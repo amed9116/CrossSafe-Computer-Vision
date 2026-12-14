@@ -21,7 +21,7 @@ from crosssafe.behavior.vehicle_state import VehicleTrackerState
 from crosssafe.config import load_yaml, resolve_camera_config_path
 from crosssafe.detection.detector import CrossSafeDetector, draw_detections
 from crosssafe.events.event_manager import EventManager
-from crosssafe.geometry.calibration import CalibrationInfo
+from crosssafe.geometry.calibration import CalibrationInfo, pixels_to_meters
 from crosssafe.geometry.roi import CrosswalkGeometry, draw_geometry
 from crosssafe.storage.repository import EventRepository
 from crosssafe.tracking.tracker import CrossSafeTracker, draw_tracks
@@ -50,9 +50,64 @@ def _draw_risk_overlay(
     assessment: RiskAssessment,
     fps: float,
     device: str,
+    ped_inputs: dict[int, tuple[PedestrianTrackerState, tuple[float, float]]] | None = None,
+    veh_inputs: dict[int, tuple[VehicleTrackerState, tuple[float, float]]] | None = None,
+    calibration: CalibrationInfo | None = None,
+    video_fps: float = 30.0,
 ) -> np.ndarray:
     out = frame.copy()
     color = _RISK_COLORS.get(assessment.category, (255, 255, 255))
+
+    # Draw visual danger link between interacting pedestrian & vehicle
+    if (
+        assessment.category in (RiskLevel.MEDIUM, RiskLevel.HIGH)
+        and len(assessment.track_ids) == 2
+        and ped_inputs is not None
+        and veh_inputs is not None
+    ):
+        pid, vid = assessment.track_ids
+        if pid in ped_inputs and vid in veh_inputs:
+            p_pt = (int(ped_inputs[pid][1][0]), int(ped_inputs[pid][1][1]))
+            v_st, v_xy = veh_inputs[vid]
+            v_pt = (int(v_xy[0]), int(v_xy[1]))
+            cv2.line(out, p_pt, v_pt, color, 2, cv2.LINE_AA)
+            cv2.circle(out, p_pt, 5, color, -1)
+            cv2.circle(out, v_pt, 5, color, -1)
+
+            mid_x = (p_pt[0] + v_pt[0]) // 2
+            mid_y = (p_pt[1] + v_pt[1]) // 2
+            tag_parts: list[str] = []
+            if calibration is not None:
+                dist_px = ((p_pt[0] - v_pt[0]) ** 2 + (p_pt[1] - v_pt[1]) ** 2) ** 0.5
+                dist_m = pixels_to_meters(dist_px, calibration)
+                if dist_m is not None:
+                    tag_parts.append(f"{dist_m:.1f}m")
+                speed_m_per_frame = pixels_to_meters(v_st.speed_px_per_frame, calibration)
+                if speed_m_per_frame is not None and video_fps > 0:
+                    kmh = speed_m_per_frame * video_fps * 3.6
+                    tag_parts.append(f"{kmh:.0f}km/h")
+            if assessment.ttc_seconds is not None:
+                tag_parts.append(f"TTC {assessment.ttc_seconds:.1f}s")
+            if tag_parts:
+                tag = " | ".join(tag_parts)
+                cv2.rectangle(
+                    out,
+                    (mid_x - 6, mid_y - 18),
+                    (mid_x + len(tag) * 8 + 6, mid_y + 4),
+                    (20, 20, 20),
+                    -1,
+                )
+                cv2.putText(
+                    out,
+                    tag,
+                    (mid_x, mid_y - 2),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.48,
+                    color,
+                    1,
+                    cv2.LINE_AA,
+                )
+
     ttc_txt = f"{assessment.ttc_seconds:.2f}s" if assessment.ttc_seconds is not None else "N/A"
     banner = (
         f"Risk: {assessment.category.value} ({assessment.score:.2f}) | "
@@ -125,6 +180,10 @@ def main() -> int:
     )
     parser.add_argument("--max-frames", type=int, default=None, help="Limit number of frames.")
     parser.add_argument("--no-save", action="store_true", help="Do not write output video.")
+    parser.add_argument("--conf", type=float, default=None, help="Override YOLO confidence threshold.")
+    parser.add_argument("--high-thresh", type=float, default=None, help="Override HIGH risk score threshold.")
+    parser.add_argument("--imgsz", type=int, default=None, help="Override YOLO inference resolution (e.g. 640, 960, 1280).")
+    parser.add_argument("--model", default=None, help="Override YOLO weights (e.g. yolov8n.pt, yolov8s.pt).")
     args = parser.parse_args()
 
     app_cfg = load_yaml(PROJECT_ROOT / "configs" / "app.yaml")
@@ -142,16 +201,20 @@ def main() -> int:
     events_dir = PROJECT_ROOT / paths_section.get("events_dir", "outputs/events")
     db_path = PROJECT_ROOT / paths_section.get("database_path", "outputs/crosssafe.db")
 
-    model_path = resolve_model_path(det_section.get("model", "yolov8n.pt"), models_dir)
+    model_name = args.model or det_section.get("model", "yolov8n.pt")
+    model_path = resolve_model_path(model_name, models_dir)
     classes = det_section.get("classes", ["person", "car", "truck", "bus", "motorcycle"])
+
+    conf_thresh = args.conf if args.conf is not None else det_section.get("conf_threshold", 0.35)
+    imgsz = args.imgsz if args.imgsz is not None else det_section.get("imgsz", 640)
 
     if args.mode in ("track", "full"):
         runner: CrossSafeTracker | CrossSafeDetector = CrossSafeTracker(
             model_path=model_path,
             classes=classes,
-            conf_threshold=det_section.get("conf_threshold", 0.35),
+            conf_threshold=conf_thresh,
             iou_threshold=det_section.get("iou_threshold", 0.45),
-            imgsz=det_section.get("imgsz", 640),
+            imgsz=imgsz,
             device=requested_device,
             track_thresh=trk_section.get("track_thresh", 0.35),
             match_thresh=trk_section.get("match_thresh", 0.80),
@@ -161,9 +224,9 @@ def main() -> int:
         runner = CrossSafeDetector(
             model_path=model_path,
             classes=classes,
-            conf_threshold=det_section.get("conf_threshold", 0.35),
+            conf_threshold=conf_thresh,
             iou_threshold=det_section.get("iou_threshold", 0.45),
-            imgsz=det_section.get("imgsz", 640),
+            imgsz=imgsz,
             device=requested_device,
         )
 
@@ -209,6 +272,7 @@ def main() -> int:
                 risk_section.get("fast_vehicle_speed_px_per_frame", 8.0)
             ),
             track_buffer=int(trk_section.get("track_buffer", 30)),
+            high_score_thresh=float(args.high_thresh) if args.high_thresh is not None else 0.65,
             weights=dict(risk_section.get("weights", RiskConfig().weights)),
         )
         risk_engine = RiskEngine(config=risk_cfg, calibration=calibration, fps=meta.fps)
@@ -265,24 +329,30 @@ def main() -> int:
                     hist = runner.state_manager.active_tracks.get(obj.track_id)
                     if hist is None:
                         continue
+                    # Use bottom-center (ground contact / foot point) for accurate ROI & stop-line checks
+                    foot_pt = ((obj.bbox[0] + obj.bbox[2]) * 0.5, obj.bbox[3])
+                    ground_history = [
+                        (f_idx, cx, cy + (obj.bbox[3] - obj.center[1]))
+                        for f_idx, cx, cy in hist.positions
+                    ]
                     if obj.class_name == "person":
                         st = ped_states.setdefault(
                             obj.track_id, PedestrianTrackerState(track_id=obj.track_id)
                         )
-                        st.update(hist.positions, crosswalk_px)
-                        ped_inputs[obj.track_id] = (st, obj.center)
+                        st.update(ground_history, crosswalk_px)
+                        ped_inputs[obj.track_id] = (st, foot_pt)
                     elif obj.class_name in VEHICLE_CLASSES:
                         st_v = veh_states.setdefault(
                             obj.track_id, VehicleTrackerState(track_id=obj.track_id)
                         )
                         st_v.update(
-                            hist.positions,
+                            ground_history,
                             approach_px,
                             crosswalk_px,
                             stop_line_px,
                             fast_speed_thresh=risk_cfg.fast_vehicle_speed_px,
                         )
-                        veh_inputs[obj.track_id] = (st_v, obj.center)
+                        veh_inputs[obj.track_id] = (st_v, foot_pt)
 
                 assessment = risk_engine.evaluate_frame(frame_idx, ped_inputs, veh_inputs)
                 annotated = draw_geometry(frame, geometry)
@@ -291,7 +361,16 @@ def main() -> int:
                     tracked,
                     histories=runner.state_manager.active_tracks,
                 )
-                annotated = _draw_risk_overlay(annotated, assessment, avg_fps, runner.device)
+                annotated = _draw_risk_overlay(
+                    annotated,
+                    assessment,
+                    avg_fps,
+                    runner.device,
+                    ped_inputs=ped_inputs,
+                    veh_inputs=veh_inputs,
+                    calibration=calibration,
+                    video_fps=meta.fps,
+                )
 
                 eid = event_manager.process(frame_idx, assessment, annotated_frame=annotated)
                 if eid is not None:

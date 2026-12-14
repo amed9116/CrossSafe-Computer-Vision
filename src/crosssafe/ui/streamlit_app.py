@@ -1,10 +1,11 @@
-"""CrossSafe Phase 7 — Interactive Streamlit Dashboard."""
+"""CrossSafe — Enterprise Interactive Surveillance Dashboard."""
 
 from __future__ import annotations
 
 from collections import Counter
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import time
@@ -76,6 +77,16 @@ def translate_factor_fr(raw: str, group: bool = False) -> str:
     return raw
 
 
+def summarize_factors_fr(raw_factors: list[str]) -> list[str]:
+    """Translate and deduplicate risk factors (avoid repeating speed/TTC variants)."""
+    seen: list[str] = []
+    for raw in raw_factors:
+        label = translate_factor_fr(raw, group=True)
+        if label not in seen:
+            seen.append(label)
+    return seen
+
+
 def events_to_dataframe(events: list[EventRecord]) -> pd.DataFrame:
     """Convert EventRecord objects into a clean Pandas DataFrame for display/charts."""
     if not events:
@@ -95,7 +106,7 @@ def events_to_dataframe(events: list[EventRecord]) -> pd.DataFrame:
         )
     rows = []
     for ev in events:
-        fr_factors = [translate_factor_fr(f) for f in ev.contributing_factors]
+        fr_factors = summarize_factors_fr(ev.contributing_factors)
         rows.append(
             {
                 "id": ev.id,
@@ -105,7 +116,7 @@ def events_to_dataframe(events: list[EventRecord]) -> pd.DataFrame:
                 "risk_score_max": ev.risk_score_max,
                 "contributing_factors": ", ".join(fr_factors),
                 "track_ids": ", ".join(str(t) for t in ev.track_ids),
-                "video_source": ev.video_source,
+                "video_source": Path(ev.video_source).name if ev.video_source else "",
                 "resolved": ev.resolved,
                 "evidence_count": len(ev.evidence_paths),
             }
@@ -137,6 +148,155 @@ def _list_annotated_videos(outputs_dir: Path) -> list[Path]:
     return sorted(videos, key=lambda p: p.stat().st_mtime, reverse=True)
 
 
+def _reset_outputs(outputs_dir: Path, db_path: Path) -> None:
+    """Clear previous database, live snapshots, evidence frames, and annotated videos."""
+    for target in (db_path, outputs_dir / "live_frame.jpg", outputs_dir / "live_state.json"):
+        if target.exists():
+            target.unlink(missing_ok=True)
+    for folder_name in ("annotated", "events"):
+        folder = outputs_dir / folder_name
+        if folder.exists():
+            for item in folder.iterdir():
+                if item.name == ".gitkeep":
+                    continue
+                if item.is_dir():
+                    shutil.rmtree(item, ignore_errors=True)
+                else:
+                    item.unlink(missing_ok=True)
+
+
+def _inject_custom_css() -> None:
+    import streamlit as st
+
+    st.markdown(
+        """
+        <style>
+        .block-container {
+            padding-top: 1.4rem;
+            padding-bottom: 1.5rem;
+            max-width: 1440px;
+        }
+        [data-testid="stSidebar"] {
+            border-right: 1px solid rgba(148, 163, 184, 0.14);
+        }
+        [data-testid="stMetric"] {
+            background: linear-gradient(145deg, rgba(30, 41, 59, 0.65), rgba(15, 23, 42, 0.85));
+            border: 1px solid rgba(148, 163, 184, 0.16);
+            border-radius: 12px;
+            padding: 14px 18px;
+            transition: border-color 0.2s ease;
+        }
+        [data-testid="stMetric"]:hover {
+            border-color: rgba(56, 189, 248, 0.45);
+        }
+        [data-testid="stMetricLabel"] {
+            font-size: 0.82rem;
+            color: #94A3B8;
+            font-weight: 500;
+        }
+        [data-testid="stMetricValue"] {
+            font-size: 1.75rem;
+            font-weight: 700;
+            color: #F8FAFC;
+        }
+        .cs-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 14px 20px;
+            margin-bottom: 14px;
+            border-radius: 14px;
+            background: linear-gradient(90deg, rgba(17, 24, 39, 0.95), rgba(15, 23, 42, 0.85));
+            border: 1px solid rgba(56, 189, 248, 0.22);
+        }
+        .cs-brand {
+            display: flex;
+            align-items: center;
+            gap: 14px;
+        }
+        .cs-title {
+            font-size: 1.55rem;
+            font-weight: 700;
+            color: #F8FAFC;
+            letter-spacing: -0.02em;
+            margin: 0;
+            line-height: 1.2;
+        }
+        .cs-sub {
+            font-size: 0.85rem;
+            color: #94A3B8;
+            margin: 2px 0 0 0;
+        }
+        .cs-pill {
+            padding: 5px 12px;
+            border-radius: 999px;
+            font-size: 0.75rem;
+            font-weight: 600;
+            letter-spacing: 0.04em;
+            white-space: nowrap;
+        }
+        .cs-pill-ready {
+            background: rgba(16, 185, 129, 0.14);
+            color: #34D399;
+            border: 1px solid rgba(52, 211, 153, 0.35);
+        }
+        .cs-pill-run {
+            background: rgba(56, 189, 248, 0.14);
+            color: #38BDF8;
+            border: 1px solid rgba(56, 189, 248, 0.4);
+        }
+        .cs-badge {
+            display: inline-block;
+            padding: 2px 8px;
+            border-radius: 6px;
+            font-size: 0.72rem;
+            font-weight: 700;
+            letter-spacing: 0.03em;
+        }
+        .cs-high { background: rgba(239,68,68,0.18); color: #F87171; border: 1px solid rgba(239,68,68,0.4); }
+        .cs-medium { background: rgba(245,158,11,0.18); color: #FBBF24; border: 1px solid rgba(245,158,11,0.4); }
+        .cs-low { background: rgba(16,185,129,0.18); color: #34D399; border: 1px solid rgba(16,185,129,0.4); }
+        .stTabs [data-baseweb="tab-list"] {
+            gap: 8px;
+            border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+        }
+        .stTabs [data-baseweb="tab"] {
+            padding: 10px 16px;
+            font-weight: 600;
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def _render_header(is_running: bool) -> None:
+    import streamlit as st
+
+    pill_cls = "cs-pill-run" if is_running else "cs-pill-ready"
+    pill_txt = "ANALYSE EN COURS" if is_running else "SYSTÈME PRÊT"
+
+    st.markdown(
+        f"""
+        <div class="cs-header">
+            <div class="cs-brand">
+                <svg width="36" height="36" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
+                    <rect width="36" height="36" rx="10" fill="#0EA5E9" fill-opacity="0.16" stroke="#38BDF8" stroke-width="1.5"/>
+                    <path d="M9 26L14 10H22L27 26" stroke="#F8FAFC" stroke-width="2" stroke-linecap="round"/>
+                    <path d="M13 22H23M14.5 17.5H21.5M16 13H20" stroke="#38BDF8" stroke-width="2" stroke-linecap="round"/>
+                </svg>
+                <div>
+                    <div class="cs-title">CrossSafe</div>
+                    <div class="cs-sub">Surveillance intelligente des passages piétons — Outil d'aide à l'analyse (non probatoire)</div>
+                </div>
+            </div>
+            <span class="cs-pill {pill_cls}">● {pill_txt}</span>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
 def render_app() -> None:
     """Render the CrossSafe Streamlit dashboard."""
     import streamlit as st
@@ -144,9 +304,10 @@ def render_app() -> None:
 
     st.set_page_config(
         page_title="CrossSafe — Surveillance Passages Piétons",
-        page_icon="🚦",
+        page_icon=":material/security:",
         layout="wide",
     )
+    _inject_custom_css()
 
     app_cfg = load_yaml(PROJECT_ROOT / "configs" / "app.yaml")
     paths_cfg = app_cfg.get("paths", {})
@@ -157,30 +318,28 @@ def render_app() -> None:
 
     repo = EventRepository(db_path)
 
-    # Header
-    st.title("🚦 CrossSafe — Surveillance des Passages Piétons")
-    st.caption(
-        "ℹ️ Outil d'aide à la surveillance : les alertes signalent des **situations potentiellement "
-        "dangereuses à examiner**, jamais des preuves juridiques d'infraction."
-    )
+    proc = st.session_state.get("analysis_proc")
+    is_running = proc is not None and proc.poll() is None
 
-    # Sidebar — Organized in 4 clear sections
+    # Sidebar — Clean 4-section Pipeline Control
     with st.sidebar:
-        st.header("⚙️ Contrôle du Pipeline")
+        st.markdown("### :material/tune: Contrôle du Pipeline")
 
         # 1. Video Source
-        st.subheader("1. Source Vidéo")
-        source_mode = st.radio(
+        st.caption("1. SOURCE VIDÉO")
+        source_mode = st.segmented_control(
             "Type de source",
-            ["📁 Fichier vidéo", "📷 Webcam / Flux RTSP"],
-            horizontal=True,
+            ["Fichier vidéo", "Webcam / RTSP"],
+            default="Fichier vidéo",
             label_visibility="collapsed",
         )
+        if source_mode is None:
+            source_mode = "Fichier vidéo"
 
         selected_source: Path | str | None = None
-        if source_mode == "📁 Fichier vidéo":
+        if source_mode == "Fichier vidéo":
             uploaded = st.file_uploader(
-                "Importer une vidéo (.mp4, .avi, .mov)",
+                "Importer (.mp4, .avi, .mov)",
                 type=["mp4", "avi", "mov"],
             )
             if uploaded is not None:
@@ -190,26 +349,25 @@ def render_app() -> None:
                     save_path.parent.mkdir(parents=True, exist_ok=True)
                     save_path.write_bytes(uploaded.getbuffer())
                     st.session_state["last_uploaded_sig"] = file_sig
-                    st.success(f"Vidéo enregistrée : `{save_path.name}`")
+                    st.success(f"Enregistrée : `{save_path.name}`")
 
             videos = _list_available_videos(data_dir)
             selected_source = st.selectbox(
-                "Vidéo sélectionnée",
+                "Vidéo active",
                 options=videos,
                 format_func=lambda p: p.name if p else "",
             )
         else:
             stream_input = st.text_input(
-                "Index webcam (ex: 0) ou URL RTSP",
+                "Index webcam (0) ou URL RTSP",
                 value="0",
-                help="Saisissez 0 pour la webcam par défaut ou une URL rtsp://...",
             ).strip()
             selected_source = stream_input if stream_input else None
 
         st.divider()
 
-        # 2. ROI & Calibration Configuration (per-video profile)
-        st.subheader("2. Zones & Calibration")
+        # 2. ROI & Calibration Configuration
+        st.caption("2. ZONES & CALIBRATION")
         configs_dir = PROJECT_ROOT / "configs"
         dedicated_cfg = (
             resolve_camera_config_path(selected_source, configs_dir)
@@ -234,14 +392,19 @@ def render_app() -> None:
         ttc_ok = is_ttc_enabled(cal)
 
         st.markdown(
-            f"- {'✅' if roi_ok else '❌'} Passage piéton ({len(geom.crosswalk_roi)} pts)\n"
-            f"- {'✅' if app_ok else '❌'} Zone d'approche ({len(geom.approach_zone)} pts)\n"
-            f"- {'✅' if stop_ok else '❌'} Ligne d'arrêt ({len(geom.stop_line)} pts)\n"
-            f"- {'✅' if ttc_ok else '⚠️'} Calibration TTC"
-            + (f" ({cal.pixels_per_meter:.1f} px/m)" if ttc_ok and cal.pixels_per_meter else " (désactivé)")
+            f"{':material/check_circle:' if roi_ok else ':material/cancel:'} Passage piéton ({len(geom.crosswalk_roi)} pts)\n\n"
+            f"{':material/check_circle:' if app_ok else ':material/cancel:'} Zone d'approche ({len(geom.approach_zone)} pts)\n\n"
+            f"{':material/check_circle:' if stop_ok else ':material/cancel:'} Ligne d'arrêt ({len(geom.stop_line)} pts)\n\n"
+            f"{':material/check_circle:' if ttc_ok else ':material/warning:'} Calibration TTC"
+            + (
+                f" ({cal.pixels_per_meter:.1f} px/m)"
+                if ttc_ok and cal.pixels_per_meter
+                else " (désactivée)"
+            )
         )
         if st.button(
-            "🎯 Configurer ROI & Calibration",
+            "Configurer ROI & TTC",
+            icon=":material/center_focus_strong:",
             width="stretch",
             disabled=selected_source is None,
         ):
@@ -250,17 +413,53 @@ def render_app() -> None:
         st.divider()
 
         # 3. Analysis Execution
-        st.subheader("3. Analyse")
+        st.caption("3. EXÉCUTION")
         device_choice = st.selectbox("Accélération", ["auto", "cuda", "cpu"], index=0)
 
-        proc = st.session_state.get("analysis_proc")
-        is_running = proc is not None and proc.poll() is None
+        with st.expander("Paramètres avancés", icon=":material/settings:"):
+            precision_profiles = {
+                "Rapide (YOLOv8n · 640px)": ("yolov8n.pt", 640),
+                "Haute Précision (YOLOv8n · 960px)": ("yolov8n.pt", 960),
+                "Ultra Précision (YOLOv8n · 1280px)": ("yolov8n.pt", 1280),
+                "Modèle Avancé (YOLOv8s · 640px)": ("yolov8s.pt", 640),
+            }
+            chosen_profile = st.selectbox(
+                "Qualité détection YOLO",
+                options=list(precision_profiles.keys()),
+                index=1,
+                help="960px / 1280px améliore la détection des piétons éloignés et vélos.",
+            )
+            yolo_model_name, yolo_imgsz = precision_profiles[chosen_profile]
+            conf_val = st.slider(
+                "Seuil confiance YOLO",
+                min_value=0.20,
+                max_value=0.65,
+                value=0.35,
+                step=0.05,
+            )
+            high_thresh_val = st.slider(
+                "Seuil alerte HIGH",
+                min_value=0.50,
+                max_value=0.85,
+                value=0.65,
+                step=0.05,
+            )
 
         if is_running:
-            st.info("⏳ Analyse en cours en arrière-plan...")
+            st.info("Analyse en cours (mise à jour auto)...", icon=":material/hourglass_top:")
+            if st.button(
+                "Arrêter l'analyse",
+                icon=":material/stop_circle:",
+                width="stretch",
+            ):
+                proc.terminate()
+                st.session_state["analysis_proc"] = None
+                st.toast("Analyse arrêtée.", icon=":material/stop:")
+                st.rerun()
 
         if st.button(
-            "▶️ Lancer l'analyse",
+            "Lancer l'analyse",
+            icon=":material/play_arrow:",
             width="stretch",
             type="primary",
             disabled=selected_source is None or is_running,
@@ -277,22 +476,49 @@ def render_app() -> None:
                 device_choice,
                 "--camera-config",
                 str(read_cfg),
+                "--conf",
+                f"{conf_val:.2f}",
+                "--high-thresh",
+                f"{high_thresh_val:.2f}",
+                "--model",
+                yolo_model_name,
+                "--imgsz",
+                str(yolo_imgsz),
             ]
             st.session_state["analysis_proc"] = subprocess.Popen(
                 cmd, cwd=str(PROJECT_ROOT)
             )
-            st.toast("Analyse lancée en arrière-plan !", icon="🚀")
+            st.toast("Analyse lancée en arrière-plan.", icon=":material/rocket_launch:")
             st.rerun()
 
         st.divider()
 
-        # 4. Refresh
-        st.subheader("4. Actualisation")
+        # 4. Refresh & Maintenance
+        st.caption("4. ACTUALISATION & DONNÉES")
         auto_refresh = st.checkbox("Rafraîchissement auto (Live)", value=False)
-        if st.button("🔄 Rafraîchir maintenant", width="stretch"):
-            st.rerun()
+        c_ref, c_rst = st.columns(2)
+        with c_ref:
+            if st.button(
+                "Rafraîchir",
+                icon=":material/refresh:",
+                width="stretch",
+            ):
+                st.rerun()
+        with c_rst:
+            if st.button(
+                "Réinitialiser",
+                icon=":material/delete_sweep:",
+                width="stretch",
+                disabled=is_running,
+                help="Efface les anciens événements, preuves et vidéos analysées.",
+            ):
+                _reset_outputs(outputs_dir, db_path)
+                st.toast("Données réinitialisées.", icon=":material/check_circle:")
+                st.rerun()
 
-    # If ROI editor is open, render only the ROI editor
+    _render_header(is_running)
+
+    # ROI Editor Mode
     if st.session_state.get("show_roi_editor", False) and selected_source is not None:
         render_roi_editor(selected_source, dedicated_cfg)
         return
@@ -300,7 +526,7 @@ def render_app() -> None:
     all_events = repo.list_events()
     df_all = events_to_dataframe(all_events)
 
-    # Top KPIs
+    # Top KPIs (concise labels, zero truncation)
     c1, c2, c3, c4 = st.columns(4)
     high_unreviewed = sum(
         1 for e in all_events if e.risk_category == "HIGH" and not e.resolved
@@ -313,47 +539,69 @@ def render_app() -> None:
     live_state = load_live_state(outputs_dir)
     live_fps = f"{live_state['fps']:.1f}" if live_state else "N/A"
 
-    c1.metric("Événements enregistrés", len(all_events))
-    c2.metric("HIGH non examinés", high_unreviewed)
+    c1.metric("Total événements", len(all_events))
+    c2.metric("HIGH en attente", high_unreviewed)
     c3.metric("Score max moyen", f"{avg_score:.2f}")
-    c4.metric("FPS observé", live_fps)
+    c4.metric("Vitesse (FPS)", live_fps)
 
     tab_live, tab_events, tab_stats, tab_evidence = st.tabs(
-        ["📹 Vidéo & Live", "📋 Événements", "📊 Statistiques", "🖼️ Preuves"]
+        [
+            ":material/monitoring: Supervision Live",
+            ":material/list_alt: Événements",
+            ":material/analytics: Analytique",
+            ":material/photo_library: Preuves",
+        ]
     )
 
-    # 1. Video & Live View + Live Alert Queue
+    # 1. Supervision Live + Alert Queue
     with tab_live:
         live_img = outputs_dir / "live_frame.jpg"
         annotated_videos = _list_annotated_videos(outputs_dir)
 
-        col_media, col_queue = st.columns([1.9, 1.1])
+        # Auto-prioritize annotated video matching selected_source
+        if isinstance(selected_source, Path) and annotated_videos:
+            stem_prefix = f"{selected_source.stem}_"
+            annotated_videos.sort(
+                key=lambda p: (
+                    0 if p.name.startswith(stem_prefix) else 1,
+                    -p.stat().st_mtime,
+                )
+            )
+
+        col_media, col_queue = st.columns([1.9, 1.15])
+        chosen_vid: Path | None = None
         with col_media:
             view_options = []
-            if annotated_videos:
-                view_options.append("🎬 Vidéo analysée")
+            if annotated_videos and not is_running:
+                view_options.append("Vidéo analysée")
             if live_img.exists():
-                view_options.append("📸 Dernière frame Live")
+                view_options.append("Flux temps réel")
+            if annotated_videos and is_running:
+                view_options.append("Vidéo analysée")
 
             if not view_options:
                 st.warning(
-                    "Aucun résultat disponible. Importez une vidéo et cliquez sur **▶️ Lancer l'analyse**."
+                    "Aucun résultat disponible. Sélectionnez une vidéo et cliquez sur **Lancer l'analyse**.",
+                    icon=":material/info:",
                 )
             else:
+                default_view = "Flux temps réel" if is_running and "Flux temps réel" in view_options else view_options[0]
                 chosen_view = (
-                    st.radio(
-                        "Affichage :",
+                    st.segmented_control(
+                        "Affichage",
                         options=view_options,
-                        horizontal=True,
+                        default=default_view,
                         label_visibility="collapsed",
                     )
                     if len(view_options) > 1
                     else view_options[0]
                 )
+                if chosen_view is None:
+                    chosen_view = default_view
 
-                if chosen_view == "🎬 Vidéo analysée":
+                if chosen_view == "Vidéo analysée":
                     chosen_vid = st.selectbox(
-                        "Vidéo annotée",
+                        "Séquence annotée",
                         options=annotated_videos,
                         format_func=lambda p: p.name,
                     )
@@ -362,83 +610,119 @@ def render_app() -> None:
                 else:
                     st.image(
                         str(live_img),
-                        caption="Dernière frame annotée en temps réel",
+                        caption="Dernière frame annotée",
                         width="stretch",
                     )
 
-            # Compact live telemetry strip under video
+            # Compact telemetry strip (no redundant FPS)
             if live_state:
                 cat = live_state.get("risk_category", "LOW")
                 score = live_state.get("risk_score", 0.0)
-                badge_icon = "🔴" if cat == "HIGH" else ("🟠" if cat == "MEDIUM" else "🟢")
                 ttc = live_state.get("ttc_seconds")
                 ttc_str = f"{ttc:.2f} s" if ttc is not None else "N/A"
                 src_name = Path(str(live_state.get("source", "N/A"))).name
 
-                s1, s2, s3 = st.columns(3)
-                s1.metric("Risque actuel", f"{badge_icon} {cat} ({score:.2f})")
-                s2.metric("Frame courante", f"{live_state.get('frame_idx', 0)}")
-                s3.metric("TTC", ttc_str)
-                st.caption(f"📁 Source : `{src_name}`")
+                with st.container(border=True):
+                    s1, s2, s3 = st.columns(3)
+                    s1.metric("Risque actuel", f"{cat} ({score:.2f})")
+                    s2.metric("Frame courante", f"{live_state.get('frame_idx', 0)}")
+                    s3.metric("TTC estimé", ttc_str)
+                    st.caption(f":material/movie: Source : `{src_name}`")
 
-                factors = live_state.get("contributing_factors", [])
-                if factors:
-                    fr_list = " • ".join(translate_factor_fr(f) for f in factors)
-                    st.caption(f"**Facteurs actifs :** {fr_list}")
+                    factors = live_state.get("contributing_factors", [])
+                    if factors:
+                        fr_list = " • ".join(translate_factor_fr(f) for f in factors)
+                        st.caption(f"**Facteurs actifs :** {fr_list}")
 
         with col_queue:
-            pending_events = [e for e in all_events if not e.resolved]
-            q_head, q_btn = st.columns([2, 1])
+            target_stem: str | None = None
+            if chosen_vid is not None:
+                stem = chosen_vid.stem
+                for suffix in ("_full", "_track", "_detect"):
+                    if stem.endswith(suffix):
+                        stem = stem[: -len(suffix)]
+                        break
+                target_stem = stem
+            elif selected_source is not None:
+                target_stem = (
+                    selected_source.stem
+                    if isinstance(selected_source, Path)
+                    else str(selected_source)
+                )
+
+            only_current_vid = st.checkbox(
+                "Cette vidéo uniquement",
+                value=True,
+                key="queue_only_current_vid",
+                disabled=target_stem is None,
+            )
+            if only_current_vid and target_stem is not None:
+                scoped_events = [
+                    e
+                    for e in all_events
+                    if Path(e.video_source).stem == target_stem
+                    or e.video_source == target_stem
+                ]
+            else:
+                scoped_events = all_events
+
+            pending_events = [e for e in scoped_events if not e.resolved]
+            q_head, q_btn = st.columns([1.2, 1])
             with q_head:
-                st.subheader(f"🚨 Alertes ({len(pending_events)} en attente)")
+                st.markdown("#### :material/notifications_active: File d'alertes")
+                st.caption(f"**{len(pending_events)}** en attente")
             with q_btn:
-                if pending_events and st.button("✅ Tout valider", width="stretch"):
+                if pending_events and st.button(
+                    "Tout valider",
+                    icon=":material/done_all:",
+                    width="stretch",
+                ):
                     for pe in pending_events:
                         repo.mark_resolved(pe.id, resolved=True)
                     st.rerun()
 
-            queue_filter = st.radio(
-                "Filtre file d'alertes :",
-                ["Toutes", "Non examinées", "HIGH uniquement"],
-                horizontal=True,
+            queue_filter = st.segmented_control(
+                "Filtre alertes",
+                ["Toutes", "En attente", "HIGH"],
+                default="Toutes",
                 label_visibility="collapsed",
                 key="queue_filter",
             )
-            queue_events = all_events
-            if queue_filter == "Non examinées":
+            queue_events = scoped_events
+            if queue_filter == "En attente":
                 queue_events = pending_events
-            elif queue_filter == "HIGH uniquement":
-                queue_events = [e for e in all_events if e.risk_category == "HIGH"]
+            elif queue_filter == "HIGH":
+                queue_events = [e for e in scoped_events if e.risk_category == "HIGH"]
 
             if not queue_events:
-                st.info("Aucun événement pour ce filtre.")
+                st.info("Aucun événement pour ce filtre.", icon=":material/filter_list:")
             else:
-                with st.container(height=470):
+                with st.container(height=490):
                     for ev in queue_events[:25]:
-                        icon = (
-                            "🔴"
+                        cat_cls = (
+                            "cs-high"
                             if ev.risk_category == "HIGH"
-                            else ("🟠" if ev.risk_category == "MEDIUM" else "🟢")
+                            else ("cs-medium" if ev.risk_category == "MEDIUM" else "cs-low")
                         )
-                        status_txt = "✅ Examiné" if ev.resolved else "⏳ En attente"
-                        main_factor = (
-                            translate_factor_fr(ev.contributing_factors[0])
-                            if ev.contributing_factors
-                            else "Interaction détectée"
+                        status_txt = "Examiné" if ev.resolved else "En attente"
+                        reasons = summarize_factors_fr(ev.contributing_factors)
+                        reasons_txt = (
+                            " • ".join(reasons) if reasons else "Interaction détectée"
                         )
                         with st.container(border=True):
-                            c_info, c_act = st.columns([2.2, 1])
+                            c_info, c_act = st.columns([2.1, 1.05])
                             with c_info:
                                 st.markdown(
-                                    f"**{icon} Event #{ev.id}** — `{ev.risk_category}` "
-                                    f"(**{ev.risk_score_max:.2f}**)"
+                                    f"**Event #{ev.id}** &nbsp;"
+                                    f"<span class='cs-badge {cat_cls}'>{ev.risk_category} · {ev.risk_score_max:.2f}</span>",
+                                    unsafe_allow_html=True,
                                 )
                                 st.caption(
                                     f"{status_txt} · {ev.timestamp_start[-8:]}\n\n"
-                                    f"{main_factor}"
+                                    f"**Raison :** {reasons_txt}"
                                 )
                             with c_act:
-                                btn_txt = "↩️" if ev.resolved else "Examiner"
+                                btn_txt = "Rouvrir" if ev.resolved else "Valider"
                                 if st.button(
                                     btn_txt,
                                     key=f"queue_btn_{ev.id}",
@@ -447,7 +731,7 @@ def render_app() -> None:
                                     repo.mark_resolved(ev.id, resolved=not ev.resolved)
                                     st.rerun()
 
-    # 2. Events Table & Review
+    # 2. Events Table & Export
     with tab_events:
         f1, f2, f3 = st.columns(3)
         cat_filter = f1.selectbox("Catégorie", ["TOUTES", "HIGH", "MEDIUM", "LOW"])
@@ -485,32 +769,26 @@ def render_app() -> None:
 
         if filtered:
             st.divider()
-            col_sel, col_btn = st.columns([3, 1])
+            col_sel, col_btn, col_csv, col_json = st.columns([2, 1.3, 1.2, 1.2])
             with col_sel:
                 event_ids = [e.id for e in filtered]
                 chosen_id = st.selectbox(
-                    "Sélectionner un événement à mettre à jour",
+                    "Événement à mettre à jour",
                     event_ids,
                     key="resolve_select",
                 )
             chosen_ev = next(e for e in filtered if e.id == chosen_id)
             new_state = not chosen_ev.resolved
-            btn_label = (
-                "✅ Marquer comme examiné"
-                if new_state
-                else "↩️ Marquer comme non examiné"
-            )
+            btn_label = "Marquer examiné" if new_state else "Rouvrir"
+            btn_icon = ":material/check_circle:" if new_state else ":material/undo:"
+
             with col_btn:
                 st.write("")
                 st.write("")
-                if st.button(btn_label, width="stretch"):
+                if st.button(btn_label, icon=btn_icon, width="stretch"):
                     repo.mark_resolved(chosen_id, resolved=new_state)
                     st.rerun()
 
-        if all_events:
-            st.divider()
-            st.subheader("📥 Export des rapports (Phase 8)")
-            dl1, dl2 = st.columns(2)
             csv_bytes = df_filtered.to_csv(index=False).encode("utf-8")
             json_payload = json.dumps(
                 {
@@ -520,31 +798,38 @@ def render_app() -> None:
                 indent=2,
                 ensure_ascii=False,
             ).encode("utf-8")
-            with dl1:
+
+            with col_csv:
+                st.write("")
+                st.write("")
                 st.download_button(
-                    "📥 Télécharger CSV (Événements filtrés)",
+                    "Export CSV",
                     data=csv_bytes,
                     file_name="crosssafe_events.csv",
                     mime="text/csv",
+                    icon=":material/download:",
                     width="stretch",
                 )
-            with dl2:
+            with col_json:
+                st.write("")
+                st.write("")
                 st.download_button(
-                    "📥 Télécharger JSON (Événements filtrés)",
+                    "Export JSON",
                     data=json_payload,
                     file_name="crosssafe_events.json",
                     mime="application/json",
+                    icon=":material/download:",
                     width="stretch",
                 )
 
-    # 3. Statistics (Plotly)
+    # 3. Analytics (Dark-transparent Plotly charts, no duplicate KPIs)
     with tab_stats:
         if df_all.empty:
-            st.info("Aucun événement en base pour générer les graphiques.")
+            st.info("Aucun événement en base pour générer les graphiques.", icon=":material/analytics:")
         else:
             stat_sources = sorted({e.video_source for e in all_events})
             stat_src = st.selectbox(
-                "Filtrer les statistiques par vidéo",
+                "Filtrer par source vidéo",
                 ["Toutes les vidéos"] + stat_sources,
                 key="stats_src_filter",
             )
@@ -554,23 +839,13 @@ def render_app() -> None:
                 else [e for e in all_events if e.video_source == stat_src]
             )
             df_chart = events_to_dataframe(stats_events)
-
-            # Summary metrics for the selected scope
-            n_high = sum(1 for e in stats_events if e.risk_category == "HIGH")
-            n_med = sum(1 for e in stats_events if e.risk_category == "MEDIUM")
-            n_low = sum(1 for e in stats_events if e.risk_category == "LOW")
-            n_res = sum(1 for e in stats_events if e.resolved)
-            pct_res = (100.0 * n_res / len(stats_events)) if stats_events else 0.0
-
-            m1, m2, m3, m4 = st.columns(4)
-            m1.metric("🔴 Événements HIGH", n_high)
-            m2.metric("🟠 Événements MEDIUM", n_med)
-            m3.metric("🟢 Événements LOW", n_low)
-            m4.metric("✅ Taux d'examen", f"{pct_res:.0f}% ({n_res}/{len(stats_events)})")
-
-            st.divider()
-
-            color_map = {"HIGH": "#ef4444", "MEDIUM": "#f59e0b", "LOW": "#10b981"}
+            color_map = {"HIGH": "#EF4444", "MEDIUM": "#F59E0B", "LOW": "#10B981"}
+            chart_layout = dict(
+                template="plotly_dark",
+                paper_bgcolor="rgba(0,0,0,0)",
+                plot_bgcolor="rgba(0,0,0,0)",
+                margin=dict(t=48, b=24, l=20, r=24),
+            )
 
             col_a, col_b = st.columns(2)
             with col_a:
@@ -585,12 +860,12 @@ def render_app() -> None:
                     names="risk_category",
                     values="count",
                     color="risk_category",
-                    hole=0.55,
+                    hole=0.58,
                     title="Répartition par niveau de risque",
                     color_discrete_map=color_map,
                 )
                 fig_pie.update_traces(textposition="inside", textinfo="percent+value")
-                fig_pie.update_layout(margin=dict(t=45, b=20, l=20, r=20))
+                fig_pie.update_layout(**chart_layout)
                 st.plotly_chart(fig_pie, width="stretch")
 
             with col_b:
@@ -601,22 +876,30 @@ def render_app() -> None:
                     x="event_label",
                     y="risk_score_max",
                     color="risk_category",
-                    title="Score max par événement (seuils 0.35 / 0.65)",
+                    title="Score max par événement",
                     labels={
                         "event_label": "Événement",
                         "risk_score_max": "Score max",
-                        "risk_category": "Niveau de risque",
+                        "risk_category": "Niveau",
                     },
                     color_discrete_map=color_map,
                 )
                 fig_timeline.add_hline(
-                    y=0.35, line_dash="dash", line_color="#f59e0b", annotation_text="MEDIUM (0.35)"
+                    y=0.35,
+                    line_dash="dash",
+                    line_color="#F59E0B",
+                    annotation_text="MEDIUM (0.35)",
+                    annotation_position="top left",
                 )
                 fig_timeline.add_hline(
-                    y=0.65, line_dash="dash", line_color="#ef4444", annotation_text="HIGH (0.65)"
+                    y=0.65,
+                    line_dash="dash",
+                    line_color="#EF4444",
+                    annotation_text="HIGH (0.65)",
+                    annotation_position="top left",
                 )
-                fig_timeline.update_yaxes(range=[0, 1.05])
-                fig_timeline.update_layout(margin=dict(t=45, b=20, l=20, r=20))
+                fig_timeline.update_yaxes(range=[0, 1.05], gridcolor="rgba(148,163,184,0.12)")
+                fig_timeline.update_layout(bargap=0.25, **chart_layout)
                 st.plotly_chart(fig_timeline, width="stretch")
 
             col_c, col_d = st.columns(2)
@@ -643,7 +926,7 @@ def render_app() -> None:
                     {
                         "tranche": bin_labels,
                         "count": counts_by_bin.values,
-                        "Niveau de risque": bin_cats,
+                        "Niveau": bin_cats,
                     }
                 )
                 fig_hist = px.bar(
@@ -651,15 +934,17 @@ def render_app() -> None:
                     x="tranche",
                     y="count",
                     text="count",
-                    color="Niveau de risque",
-                    title="Répartition par tranche de score de risque",
-                    labels={"tranche": "Tranche de score", "count": "Nombre d'événements"},
+                    color="Niveau",
+                    title="Répartition par tranche de score",
+                    labels={"tranche": "Tranche de score", "count": "Événements"},
                     color_discrete_map=color_map,
                 )
                 fig_hist.update_traces(textposition="outside", cliponaxis=False)
                 max_bin = max(1, int(df_dist["count"].max()))
-                fig_hist.update_yaxes(range=[0, max_bin * 1.18])
-                fig_hist.update_layout(margin=dict(t=45, b=20, l=20, r=20))
+                fig_hist.update_yaxes(
+                    range=[0, max_bin * 1.18], gridcolor="rgba(148,163,184,0.12)"
+                )
+                fig_hist.update_layout(**chart_layout)
                 st.plotly_chart(fig_hist, width="stretch")
 
             with col_d:
@@ -683,12 +968,14 @@ def render_app() -> None:
                         text="occurrences",
                         title="Principaux facteurs contributeurs",
                         labels={"occurrences": "Nombre d'événements", "factor": ""},
-                        color_discrete_sequence=["#38bdf8"],
+                        color_discrete_sequence=["#38BDF8"],
                     )
                     max_occ = int(df_factors["occurrences"].max())
                     fig_factors.update_traces(textposition="outside", cliponaxis=False)
-                    fig_factors.update_xaxes(range=[0, max_occ * 1.15])
-                    fig_factors.update_layout(margin=dict(t=45, b=20, l=20, r=40))
+                    fig_factors.update_xaxes(
+                        range=[0, max_occ * 1.15], gridcolor="rgba(148,163,184,0.12)"
+                    )
+                    fig_factors.update_layout(**chart_layout)
                     st.plotly_chart(fig_factors, width="stretch")
                 else:
                     st.info("Aucun facteur contributeur enregistré.")
@@ -696,7 +983,7 @@ def render_app() -> None:
     # 4. Evidence Gallery
     with tab_evidence:
         if not all_events:
-            st.info("Aucune preuve enregistrée pour le moment.")
+            st.info("Aucune preuve enregistrée pour le moment.", icon=":material/photo_library:")
         else:
             ev_id = st.selectbox(
                 "Sélectionner un événement",
@@ -708,24 +995,27 @@ def render_app() -> None:
                 ),
             )
             ev_obj = next(e for e in all_events if e.id == ev_id)
-            fr_ev_factors = [translate_factor_fr(f) for f in ev_obj.contributing_factors]
-            st.markdown(
-                f"**Track IDs :** `{ev_obj.track_ids}` &nbsp;|&nbsp; "
-                f"**Facteurs :** {', '.join(fr_ev_factors)}"
-            )
+            fr_ev_factors = summarize_factors_fr(ev_obj.contributing_factors)
+            reasons_line = " • ".join(fr_ev_factors) if fr_ev_factors else "Interaction détectée"
+            with st.container(border=True):
+                st.markdown(
+                    f"**Track IDs :** `{ev_obj.track_ids}` &nbsp;|&nbsp; "
+                    f"**Raisons du risque :** {reasons_line}"
+                )
             valid_paths = [p for p in ev_obj.evidence_paths if Path(p).exists()]
             if not valid_paths:
                 st.warning("Aucun fichier image trouvé pour cet événement.")
             else:
                 cols = st.columns(min(3, len(valid_paths)))
                 for idx, img_path in enumerate(valid_paths):
-                    cols[idx % len(cols)].image(
+                    col = cols[idx % len(cols)]
+                    col.image(
                         img_path,
-                        caption=Path(img_path).name,
                         width="stretch",
                     )
+                    col.caption(f"**{Path(img_path).name}** — {reasons_line}")
 
-    if auto_refresh:
+    if auto_refresh or is_running:
         time.sleep(1.5)
         st.rerun()
 
